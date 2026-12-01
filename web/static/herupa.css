@@ -235,6 +235,7 @@ input[type="checkbox"] { width: auto; accent-color: var(--blossom); }
 .modal {
   background: var(--hill); color: var(--paper); border: 1px solid var(--border);
   border-radius: var(--r); padding: 22px 24px; width: min(560px, 92vw);
+  max-height: 90vh; overflow-y: auto;
   box-shadow: 0 24px 80px rgba(15, 15, 25, .55);
 }
 .modal::backdrop { background: rgba(20, 20, 30, .62); }
@@ -459,3 +460,57 @@ input[type="checkbox"] { width: auto; accent-color: var(--blossom); }
 .mc-map select, .mc-map input { width: 100%; }
 .inline-form { display: flex; gap: 8px; align-items: center; }
 .inline-form select { max-width: 320px; }
+
+/* ---------- scheduled server looks ---------- */
+fieldset.plain { border: 0; padding: 0; margin: 0; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.seg { display: flex; gap: 4px; border: 1px solid var(--border); border-radius: 12px; padding: 4px; margin: 10px 0 2px; }
+.seg label {
+  flex: 1; margin: 0 !important; text-align: center; padding: 8px 10px; border-radius: 9px;
+  cursor: pointer; color: var(--moon) !important; font-size: 13.5px !important; font-weight: 600;
+}
+.seg label:hover { color: var(--paper) !important; background: var(--hill-2); }
+.seg input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.seg label:has(input:checked) { background: var(--blossom); color: var(--ink) !important; }
+.seg label:has(input:focus-visible) { outline: 2px solid var(--blossom); outline-offset: 2px; }
+
+.perk-note { background: var(--hill-2); border-left: 3px solid var(--lavender); border-radius: 8px; padding: 9px 12px; font-size: 13px; color: var(--paper); margin-top: 10px; }
+.perk-warn { border-left-color: var(--bad); color: var(--bad); }
+.look-group { margin-top: 12px; display: flex; flex-direction: column; gap: 6px; }
+.look-h { font-family: var(--display); font-weight: 700; font-size: 14px; }
+.tile-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.tile { position: relative; display: flex; flex-direction: column; align-items: center; gap: 3px; text-align: center; }
+.tile-input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.form .tile-face, .tile-face {
+  margin: 0; display: grid; place-items: center; overflow: hidden; cursor: pointer;
+  border: 2px dashed var(--border); background: var(--hill-2); color: var(--moon);
+  transition: border-color .15s, background .15s;
+}
+.tile-round .tile-face { width: 104px; height: 104px; border-radius: 50%; }
+.tile-wide .tile-face { width: min(100%, 360px); aspect-ratio: 16 / 9; border-radius: 12px; }
+.tile-face img { width: 100%; height: 100%; object-fit: cover; }
+.tile-face:hover, .tile-drag .tile-face { border-color: var(--blossom); background: #3a3446; }
+.tile:has(.tile-input:focus-visible) .tile-face { outline: 2px solid var(--blossom); outline-offset: 3px; }
+.tile-filled .tile-face { border-style: solid; border-color: var(--blossom); }
+.tile-empty { font-size: 22px; line-height: 1; display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.tile-empty small { font-size: 11px; }
+.tile-title { font-weight: 600; font-size: 13.5px; margin-top: 4px; }
+.tile-sub { color: var(--moon); font-size: 12px; max-width: 220px; }
+.tile-wide .tile-sub { max-width: none; }
+.tile-clear { background: none; border: none; color: var(--moon); font-size: 12px; cursor: pointer; text-decoration: underline; padding: 2px; }
+.tile-clear:hover, .tile-clear:focus-visible { color: var(--bad); }
+.revert-row { display: flex; align-items: center; gap: 8px; padding-left: 26px; font-size: 14px; }
+.form .revert-row label { margin: 0; }
+.revert-row input { width: 80px; }
+.field-err { color: var(--bad); font-size: 13px; margin: 6px 0 0; }
+
+.chip-look { background: var(--lavender); color: #231b33; }
+.chip-look:hover { background: #c9b6ec; }
+.chip-look.chip-off { background: #4a4260; color: #c4b8dc; }
+.status-sub { display: block; color: var(--moon); font-size: 12px; margin-top: 2px; }
+.status-bad { color: var(--bad); }
+.look-thumbs { display: flex; gap: 14px; align-items: flex-end; flex-wrap: wrap; margin: 8px 0; }
+.look-thumb { margin: 0; display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 12px; color: var(--moon); }
+.look-thumb img { object-fit: cover; border: 1px solid var(--border); }
+.look-thumb-round img { width: 72px; height: 72px; border-radius: 50%; }
+.look-thumb-wide img { width: 200px; aspect-ratio: 16 / 9; border-radius: 8px; }
+@media (max-width: 520px) { .tile-row, .form-row { grid-template-columns: 1fr; } }

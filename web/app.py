@@ -22,10 +22,13 @@ from datetime import datetime, timedelta, timezone
 from typing import List
 from zoneinfo import ZoneInfo
 
-from fastapi import FastAPI, Form, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+import io
+
+from fastapi import FastAPI, File, Form, Request, UploadFile
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from PIL import Image
 from pymongo import MongoClient
 
 # ------------------------- config -------------------------
@@ -191,6 +194,10 @@ def messageable_channels(gid):
     voice = [dict(c, label="🔊 " + c["name"])
              for c in guild_channels(gid) if c["type"] in (2, 13)]
     return text_channels(gid) + sorted(voice, key=lambda c: c["position"])
+
+
+def guild_info(gid):
+    return cached(f"guild:{gid}", 120, lambda: api("GET", f"/guilds/{gid}?with_counts=true"))
 
 
 def guild_roles(gid):
@@ -450,7 +457,7 @@ def dashboard(request: Request):
 
     gid = current_gid(request)
     try:
-        g = cached(f"guild:{gid}", 120, lambda: api("GET", f"/guilds/{gid}?with_counts=true"))
+        g = guild_info(gid)
         members = g.get("approximate_member_count", 0)
         online = g.get("approximate_presence_count", 0)
         gname = g.get("name", "")
@@ -494,18 +501,24 @@ def schedule(request: Request):
     docs = list(mongo["webui"]["scheduled"].find().sort([("enabled", -1), ("next_fire", 1)]))
     # Keep DM schedules (not tied to a server) and this server's channel sends.
     docs = [d for d in docs
-            if d.get("user_id")
-            or chan_guild.get(str(d.get("channel_id")), gid) == gid]
+            if (d.get("guild_id") == gid if d.get("kind") == "look"
+                else d.get("user_id") or chan_guild.get(str(d.get("channel_id")), gid) == gid)]
     for d in docs:
         d["id"] = str(d["_id"])
         d["when"] = fmt_eastern(d.get("next_fire"))
         d["last"] = fmt_eastern(d.get("last_fired"))
-        if d.get("user_id"):
+        if d.get("kind") == "look":
+            d["channel"] = "🎨 Server look"
+        elif d.get("user_id"):
             d["channel"] = "💬 " + d.get("dm_name", "DM")
         else:
             d["channel"] = chan_labels.get(str(d.get("channel_id")), str(d.get("channel_id")))
         d["repeat_label"] = repeat_label(d.get("repeat", "none"))
-    events = [{"id": d["id"], "name": d["name"], "wall": d["wall"],
+        d["revert_when"] = fmt_eastern(d.get("revert_due"))
+    events = [{"id": d["id"], "name": d["name"], "wall": d["wall"], "kind": d.get("kind", "message"),
+               "images": {k: str(d[k]) for k in LOOK_SLOTS if d.get(k)},
+               "revert_days": d.get("revert_days") or 0, "revert_when": d["revert_when"],
+               "last_result": d.get("last_result", ""),
                "repeat": d.get("repeat", "none"), "enabled": d["enabled"],
                "channel": d["channel"], "content": d.get("content") or "",
                "channel_id": str(d.get("channel_id") or ""),
@@ -523,7 +536,7 @@ def schedule(request: Request):
                       "month": b["month"], "day": b["day"]})
     bdays_json = json.dumps(bdays).replace("<", "\\u003c")
     return page(request, "schedule.html", docs=docs, channels=messageable_channels(gid),
-                events_json=events_json, bdays_json=bdays_json)
+                events_json=events_json, bdays_json=bdays_json, perks=server_perks(gid))
 
 
 @app.post("/schedule/create")
@@ -585,6 +598,168 @@ def schedule_edit(request: Request, doc_id: str = Form(...), name: str = Form(..
     return back("/schedule", ok=f"Updated. Next send {fmt_eastern(nxt)} Eastern.")
 
 
+# ---- scheduled server looks (icon/banner); fired by cogs/Scheduler.py ----
+
+LOOK_SLOTS = ("icon_boost", "icon_static", "banner")
+MAX_IMAGE = 8 * 1024 * 1024
+IMAGE_MIME = {"PNG": "image/png", "JPEG": "image/jpeg", "GIF": "image/gif"}
+
+
+def server_perks(gid):
+    """Boost perks + whether Herupa can edit the server, for the look form.
+    The bot re-checks at fire time; this only lets the form say so up front."""
+    try:
+        g = guild_info(gid)
+        feats = set(g.get("features", []))
+        member = cached(f"me_member:{gid}", 300,
+                        lambda: api("GET", f"/guilds/{gid}/members/{HERUPA_ID}"))
+        perms = 0
+        for r in guild_roles(gid):
+            if r["id"] in member["roles"] or r["id"] == gid:   # gid = @everyone
+                perms |= int(r["permissions"])
+        return {"tier": g.get("premium_tier", 0),
+                "animated_icon": "ANIMATED_ICON" in feats, "banner": "BANNER" in feats,
+                "can_edit": bool(perms & (0x8 | 0x20))}
+    except RuntimeError:
+        return None
+
+
+async def read_image(upload):
+    """Validated (bytes, mime) for an upload, None when no file was picked.
+    Raises ValueError with a message for the admin."""
+    if upload is None or not upload.filename:
+        return None
+    data = await upload.read()
+    if not data:
+        return None
+    if len(data) > MAX_IMAGE:
+        raise ValueError(f"{upload.filename} is over 8 MB.")
+    try:
+        im = Image.open(io.BytesIO(data))
+        fmt, (w, h) = im.format, im.size
+    except Exception:
+        raise ValueError(f"Couldn't read {upload.filename} as an image.")
+    if fmt not in IMAGE_MIME:
+        raise ValueError(f"{upload.filename} is {fmt}. Use PNG, JPG, or GIF.")
+    if w < 128 or h < 128:
+        raise ValueError(f"{upload.filename} is only {w}x{h}. Use at least 512x512.")
+    return data, IMAGE_MIME[fmt]
+
+
+def store_image(img):
+    data, mime = img
+    return mongo["webui"]["images"].insert_one(
+        {"data": data, "mime": mime, "ts": datetime.utcnow()}).inserted_id
+
+
+def drop_images(ids):
+    ids = [i for i in ids if i]
+    if ids:
+        mongo["webui"]["images"].delete_many({"_id": {"$in": ids}})
+
+
+def parse_revert(revert, revert_days):
+    if not revert:
+        return 0
+    try:
+        days = int(revert_days)
+    except ValueError:
+        days = 0
+    if not 1 <= days <= 60:
+        raise ValueError("Switch back after 1 to 60 days.")
+    return days
+
+
+@app.get("/schedule/image/{image_id}")
+def schedule_image(request: Request, image_id: str):
+    if (r := guard(request)):
+        return r
+    from bson import ObjectId
+    from bson.errors import InvalidId
+    try:
+        d = mongo["webui"]["images"].find_one({"_id": ObjectId(image_id)})
+    except InvalidId:
+        d = None
+    if not d:
+        return Response(status_code=404)
+    return Response(bytes(d["data"]), media_type=d.get("mime", "image/png"),
+                    headers={"Cache-Control": "private, max-age=86400"})
+
+
+@app.post("/schedule/create-look")
+async def schedule_create_look(request: Request, name: str = Form(...), wall: str = Form(...),
+                               repeat: str = Form("none"), revert: str = Form(""),
+                               revert_days: str = Form("1"),
+                               icon_boost: UploadFile = File(None),
+                               icon_static: UploadFile = File(None),
+                               banner: UploadFile = File(None)):
+    if (r := guard(request)):
+        return r
+    try:
+        imgs = {"icon_boost": await read_image(icon_boost),
+                "icon_static": await read_image(icon_static),
+                "banner": await read_image(banner)}
+        days = parse_revert(revert, revert_days)
+    except ValueError as e:
+        return back("/schedule", err=str(e))
+    if not any(imgs.values()):
+        return back("/schedule", err="Add at least one image: an icon or a banner.")
+    nxt = next_fire_utc(wall, repeat)
+    if nxt is None:
+        return back("/schedule", err="That time is already in the past. Pick a future time or add a repeat.")
+    gid = current_gid(request)
+    doc = {"kind": "look", "name": name.strip() or "Untitled", "guild_id": gid,
+           "wall": wall, "repeat": repeat, "next_fire": nxt, "enabled": True,
+           "last_fired": None, "revert_days": days, "revert_due": None, "snapshot": None}
+    for k, img in imgs.items():
+        doc[k] = store_image(img) if img else None
+    mongo["webui"]["scheduled"].insert_one(doc)
+    audit("schedule.look", f"{doc['name']} -> server {gid} ({repeat})")
+    return back("/schedule", ok=f"Look scheduled. It changes {fmt_eastern(nxt)} Eastern.")
+
+
+@app.post("/schedule/edit-look")
+async def schedule_edit_look(request: Request, doc_id: str = Form(...), name: str = Form(...),
+                             wall: str = Form(...), repeat: str = Form("none"),
+                             revert: str = Form(""), revert_days: str = Form("1"),
+                             clear_icon_boost: str = Form(""), clear_icon_static: str = Form(""),
+                             clear_banner: str = Form(""),
+                             icon_boost: UploadFile = File(None),
+                             icon_static: UploadFile = File(None),
+                             banner: UploadFile = File(None)):
+    if (r := guard(request)):
+        return r
+    from bson import ObjectId
+    doc = mongo["webui"]["scheduled"].find_one({"_id": ObjectId(doc_id)})
+    if not doc or doc.get("kind") != "look":
+        return back("/schedule", err="That schedule is gone.")
+    try:
+        new = {"icon_boost": await read_image(icon_boost),
+               "icon_static": await read_image(icon_static),
+               "banner": await read_image(banner)}
+        days = parse_revert(revert, revert_days)
+    except ValueError as e:
+        return back("/schedule", err=str(e))
+    clear = {"icon_boost": clear_icon_boost, "icon_static": clear_icon_static,
+             "banner": clear_banner}
+    if not any(new[k] or (doc.get(k) and not clear[k]) for k in LOOK_SLOTS):
+        return back("/schedule", err="Keep at least one image: an icon or a banner.")
+    nxt = next_fire_utc(wall, repeat)
+    if nxt is None:
+        return back("/schedule", err="That time is already in the past. Pick a future time or add a repeat.")
+    update = {"name": name.strip() or "Untitled", "wall": wall, "repeat": repeat,
+              "next_fire": nxt, "enabled": True, "revert_days": days}
+    stale = []
+    for k in LOOK_SLOTS:
+        if new[k] or clear[k]:
+            stale.append(doc.get(k))
+            update[k] = store_image(new[k]) if new[k] else None
+    mongo["webui"]["scheduled"].update_one({"_id": doc["_id"]}, {"$set": update})
+    drop_images(stale)
+    audit("schedule.look.edit", f"{update['name']} ({repeat})")
+    return back("/schedule", ok=f"Updated. It changes {fmt_eastern(nxt)} Eastern.")
+
+
 @app.post("/schedule/toggle")
 def schedule_toggle(request: Request, doc_id: str = Form(...)):
     if (r := guard(request)):
@@ -609,7 +784,12 @@ def schedule_delete(request: Request, doc_id: str = Form(...)):
     if (r := guard(request)):
         return r
     from bson import ObjectId
-    mongo["webui"]["scheduled"].delete_one({"_id": ObjectId(doc_id)})
+    doc = mongo["webui"]["scheduled"].find_one_and_delete({"_id": ObjectId(doc_id)})
+    if doc and doc.get("kind") == "look":
+        drop_images([doc.get(k) for k in LOOK_SLOTS]
+                    + list((doc.get("snapshot") or {}).values()))
+    elif doc:
+        drop_images([f["id"] for f in doc.get("files") or []])
     return back("/schedule", ok="Deleted.")
 
 

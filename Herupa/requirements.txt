@@ -14,6 +14,7 @@ davey
 cogwatch
 discord-webhook
 pymongo
+Pillow  # scheduled server looks: GIF -> still frame for unboosted servers
 yt-dlp
 # --- web control room (web/app.py, runs as its own service) ---
 fastapi

@@ -158,8 +158,9 @@
       todays.slice(0, 3).forEach(function (ev) {
         var chip = document.createElement("button");
         chip.type = "button";
-        chip.className = "chip chip-event" + (ev.enabled ? "" : " chip-off");
-        chip.textContent = ev.name;
+        chip.className = "chip chip-event" + (ev.kind === "look" ? " chip-look" : "") +
+                         (ev.enabled ? "" : " chip-off");
+        chip.textContent = (ev.kind === "look" ? "🎨 " : "") + ev.name;
         chip.title = ev.name + " · " + ev.channel;
         chip.dataset.eventId = ev.id;
         cell.appendChild(chip);
@@ -172,6 +173,141 @@
       }
       body.appendChild(cell);
     }
+  }
+
+  // ---------- message vs. server look ----------
+  // Each form has a message fieldset and a look fieldset; the hidden one is
+  // disabled so its required fields and inputs stay out of the submit.
+  var ACTIONS = {
+    "compose-form": { message: "/schedule/create", look: "/schedule/create-look" },
+    "edit-form":    { message: "/schedule/edit",   look: "/schedule/edit-look" }
+  };
+  function setKind(form, kind) {
+    form.querySelectorAll("fieldset[data-kind]").forEach(function (fs) {
+      var on = fs.dataset.kind === kind;
+      fs.hidden = !on;
+      fs.disabled = !on;
+    });
+    form.action = ACTIONS[form.id][kind];
+    form.dataset.kind = kind;
+    var radio = form.querySelector('input[name="kind"][value="' + kind + '"]');
+    if (radio) radio.checked = true;
+  }
+  var composeForm = document.getElementById("compose-form");
+  var editForm = document.getElementById("edit-form");
+  composeForm.querySelectorAll('input[name="kind"]').forEach(function (r) {
+    r.addEventListener("change", function () { setKind(composeForm, r.value); });
+  });
+
+  var MAX_BYTES = 8 * 1024 * 1024;
+  var OK_TYPES = ["image/png", "image/jpeg", "image/gif"];
+
+  function tileShow(tile, url) {
+    var img = tile.querySelector("img");
+    img.hidden = !url;
+    if (url) img.src = url; else img.removeAttribute("src");
+    tile.querySelector(".tile-empty").hidden = !!url;
+    tile.querySelector(".tile-clear").hidden = !url;
+    tile.classList.toggle("tile-filled", !!url);
+  }
+  // Put a tile back to "nothing picked", optionally showing an image the
+  // schedule already has (edit dialog).
+  function tileReset(tile, existingUrl) {
+    tile.querySelector(".tile-input").value = "";
+    tile.querySelector('input[name^="clear_"]').value = "";
+    tile.dataset.existing = existingUrl ? "1" : "";
+    tileShow(tile, existingUrl || "");
+  }
+  function tileHasImage(tile) {
+    return tile.querySelector(".tile-input").files.length > 0 || tile.dataset.existing === "1";
+  }
+  function lookError(form, msg) {
+    var el = form.querySelector(".field-err");
+    el.textContent = msg || "";
+    el.hidden = !msg;
+  }
+
+  document.querySelectorAll(".tile").forEach(function (tile) {
+    var input = tile.querySelector(".tile-input");
+    var form = tile.closest("form");
+    function take() {
+      var f = input.files[0];
+      if (!f) return;
+      if (OK_TYPES.indexOf(f.type) < 0) {
+        input.value = "";
+        lookError(form, f.name + " isn't a PNG, JPG, or GIF.");
+        return;
+      }
+      if (f.size > MAX_BYTES) {
+        input.value = "";
+        lookError(form, f.name + " is over 8 MB. Try a smaller export.");
+        return;
+      }
+      lookError(form, "");
+      tile.querySelector('input[name^="clear_"]').value = "";
+      tileShow(tile, URL.createObjectURL(f));
+    }
+    input.addEventListener("change", take);
+    tile.querySelector(".tile-clear").addEventListener("click", function () {
+      input.value = "";
+      if (tile.dataset.existing === "1") {
+        tile.querySelector('input[name^="clear_"]').value = "1";
+        tile.dataset.existing = "";
+      }
+      tileShow(tile, "");
+      input.focus();
+    });
+    var face = tile.querySelector(".tile-face");
+    face.addEventListener("dragover", function (e) { e.preventDefault(); tile.classList.add("tile-drag"); });
+    face.addEventListener("dragleave", function () { tile.classList.remove("tile-drag"); });
+    face.addEventListener("drop", function (e) {
+      e.preventDefault();
+      tile.classList.remove("tile-drag");
+      if (e.dataTransfer.files.length) {
+        input.files = e.dataTransfer.files;
+        take();
+      }
+    });
+  });
+
+  [composeForm, editForm].forEach(function (form) {
+    ["wall", "repeat"].forEach(function (n) {
+      form.querySelector('[name="' + n + '"]').addEventListener("input", function () {
+        form.querySelector('input[name="wall"]').setCustomValidity("");
+      });
+    });
+    form.addEventListener("submit", function (e) {
+      // Catch a past one-off here: the server would reject it after a full
+      // reload, losing any picked images.
+      var wall = form.querySelector('input[name="wall"]');
+      var rep = form.querySelector('select[name="repeat"]');
+      if (rep.value === "none" && wall.value && new Date(wall.value) < new Date()) {
+        e.preventDefault();
+        wall.setCustomValidity("That time has passed. Pick a later time or add a repeat.");
+        wall.reportValidity();
+        return;
+      }
+      if (form.dataset.kind !== "look") return;
+      var any = Array.prototype.some.call(form.querySelectorAll(".tile"), tileHasImage);
+      if (!any) {
+        e.preventDefault();
+        lookError(form, "Add at least one image: an icon or a banner.");
+        form.querySelector(".tile-input").focus();
+      }
+    });
+  });
+
+  function resetLook(form, ev) {
+    var p = form === composeForm ? "s" : "e";
+    form.querySelectorAll(".tile").forEach(function (tile) {
+      var id = ev && ev.images && ev.images[tile.dataset.slot];
+      tileReset(tile, id ? "/schedule/image/" + id : "");
+    });
+    var days = ev ? ev.revert_days : 0;
+    document.getElementById(p + "-revert").checked = days > 0;
+    document.getElementById(p + "-revert-wrap").hidden = !(days > 0);
+    document.getElementById(p + "-revert-days").value = days || 1;
+    lookError(form, "");
   }
 
   // ---------- interactions ----------
@@ -197,6 +333,8 @@
       sel.appendChild(opt);
     }
     sel.value = "none";
+    setKind(composeForm, "message");
+    resetLook(composeForm, null);
     compose.showModal();
     document.getElementById("s-name").focus();
   }
@@ -210,7 +348,36 @@
     document.getElementById("manage-meta").textContent =
       ev.channel + " · repeats " + repeatLabel(ev.repeat) + " · " +
       (ev.enabled ? ("next " + ev.when) : (ev.last ? "sent " + ev.last : "paused"));
-    document.getElementById("manage-content").textContent = ev.content || "(embed only)";
+    var isLook = ev.kind === "look";
+    var content = document.getElementById("manage-content");
+    content.hidden = isLook;
+    content.textContent = ev.content || "(embed only)";
+    var thumbs = document.getElementById("manage-look");
+    thumbs.hidden = !isLook;
+    thumbs.innerHTML = "";
+    if (isLook) {
+      [["icon_boost", "Boosted icon", "round"], ["icon_static", "Fallback icon", "round"],
+       ["banner", "Banner", "wide"]].forEach(function (s) {
+        if (!ev.images[s[0]]) return;
+        var fig = document.createElement("figure");
+        fig.className = "look-thumb look-thumb-" + s[2];
+        var img = document.createElement("img");
+        img.src = "/schedule/image/" + ev.images[s[0]];
+        img.alt = s[1];
+        var cap = document.createElement("figcaption");
+        cap.textContent = s[1];
+        fig.appendChild(img);
+        fig.appendChild(cap);
+        thumbs.appendChild(fig);
+      });
+    }
+    var res = document.getElementById("manage-result");
+    var lines = [];
+    if (ev.revert_when) lines.push("Switches back " + ev.revert_when + ".");
+    else if (isLook && ev.revert_days) lines.push("Switches back " + ev.revert_days + " day" + (ev.revert_days > 1 ? "s" : "") + " after it changes.");
+    if (ev.last_result) lines.push("Last time: " + ev.last_result + ".");
+    res.textContent = lines.join(" ");
+    res.hidden = !lines.length;
     document.getElementById("manage-toggle-id").value = id;
     document.getElementById("manage-delete-id").value = id;
     document.getElementById("manage-toggle-btn").textContent = ev.enabled ? "Pause" : "Enable";
@@ -225,13 +392,18 @@
     document.getElementById("e-name").value = ev.name;
     document.getElementById("e-wall").value = ev.wall;
     document.getElementById("e-content").value = ev.content || "";
+    var isLook = ev.kind === "look";
+    setKind(editForm, isLook ? "look" : "message");
+    document.getElementById("edit-title").textContent =
+      isLook ? "Edit server look" : "Edit scheduled message";
+    resetLook(editForm, isLook ? ev : null);
 
     var isDm = !!ev.user_id;
     document.getElementById("e-channel-wrap").hidden = isDm;
     document.getElementById("e-dm-wrap").hidden = !isDm;
     document.getElementById("e-embed-toggle-wrap").hidden = isDm;
     var chan = document.getElementById("e-channel");
-    chan.disabled = isDm;            // don't submit channel_id for DM schedules
+    chan.disabled = isDm || isLook;  // don't submit channel_id for DM/look schedules
     if (isDm) {
       document.getElementById("e-dm-label").textContent = ev.dm_name || "a member";
     } else if (ev.channel_id && chan.querySelector('option[value="' + ev.channel_id + '"]')) {
@@ -266,6 +438,21 @@
     edit.showModal();
     document.getElementById("e-name").focus();
   }
+
+  function confirmDelete(id, e) {
+    var ev = EVENTS.find(function (x) { return x.id === id; });
+    if (ev && ev.revert_when &&
+        !confirm("\u201c" + ev.name + "\u201d is live and set to switch back " + ev.revert_when +
+                 ". Deleting it cancels the switch back, so the server keeps this look. Delete anyway?")) {
+      e.preventDefault();
+    }
+  }
+  document.querySelectorAll("form[data-confirm-delete]").forEach(function (f) {
+    f.addEventListener("submit", function (e) { confirmDelete(f.dataset.confirmDelete, e); });
+  });
+  document.getElementById("manage-delete-form").addEventListener("submit", function (e) {
+    confirmDelete(manageId, e);
+  });
 
   document.getElementById("manage-edit-btn").addEventListener("click", function () {
     manage.close();

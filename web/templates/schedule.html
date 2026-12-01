@@ -1,9 +1,62 @@
 {% extends "base.html" %}
 {% block title %}Schedule{% endblock %}
+
+{% macro tile(p, slot, title, sub, shape) %}
+<div class="tile tile-{{ shape }}" data-slot="{{ slot }}">
+  <input type="file" class="tile-input" id="{{ p }}-{{ slot }}" name="{{ slot }}"
+         accept="image/png,image/jpeg,image/gif" aria-describedby="{{ p }}-{{ slot }}-sub">
+  <input type="hidden" name="clear_{{ slot }}" value="">
+  <label for="{{ p }}-{{ slot }}" class="tile-face">
+    <img alt="" hidden>
+    <span class="tile-empty" aria-hidden="true">＋<small>Drop or choose</small></span>
+  </label>
+  <span class="tile-title">{{ title }}</span>
+  <span class="tile-sub" id="{{ p }}-{{ slot }}-sub">{{ sub }}</span>
+  <button type="button" class="tile-clear" hidden>Remove</button>
+</div>
+{% endmacro %}
+
+{% macro look_fields(p, perks) %}
+<div class="perk-note{{ ' perk-warn' if perks and not perks.can_edit }}" role="note">
+  {% if perks is none %}
+    Couldn't check this server's boosts right now. Herupa checks again when the change happens.
+  {% elif not perks.can_edit %}
+    Herupa doesn't have <strong>Manage Server</strong> here, so this change will fail. Give her role that permission first.
+  {% else %}
+    This server is at <strong>Boost Level {{ perks.tier }}</strong>:
+    animated icon {{ "✓" if perks.animated_icon else "✗" }},
+    banner {{ "✓" if perks.banner else "✗ (needs Level 2)" }}.
+    Herupa checks again when the change happens and picks the right version.
+  {% endif %}
+</div>
+
+<div class="look-group">
+  <span class="look-h">Server icon</span>
+  <div class="tile-row">
+    {{ tile(p, "icon_boost", "Boosted", "Used while the server has animated icons. GIF OK.", "round") }}
+    {{ tile(p, "icon_static", "Fallback", "Used without boosts. PNG or JPG.", "round") }}
+  </div>
+  <p class="hint">Square, 512×512 or larger. Only have one? Herupa uses it either way, freezing a GIF to its first frame if needed.</p>
+</div>
+
+<div class="look-group">
+  <span class="look-h">Banner</span>
+  {{ tile(p, "banner", "Banner", "16:9, 960×540 or larger. Needs Boost Level 2, skipped below that.", "wide") }}
+</div>
+
+<label class="check"><input type="checkbox" id="{{ p }}-revert" name="revert" value="1" data-toggles="{{ p }}-revert-wrap"> Switch back to the current look afterward</label>
+<div id="{{ p }}-revert-wrap" class="revert-row" hidden>
+  <label for="{{ p }}-revert-days">after</label>
+  <input id="{{ p }}-revert-days" name="revert_days" type="number" min="1" max="60" value="1" inputmode="numeric">
+  <span>days</span>
+</div>
+<p class="field-err" id="{{ p }}-look-err" role="alert" hidden></p>
+{% endmacro %}
+
 {% block content %}
 <header class="page-head">
-  <h1>Message schedule</h1>
-  <p class="page-sub">Click a day to schedule a message for it. Holidays are marked for every year. All times are Eastern.</p>
+  <h1>Schedule</h1>
+  <p class="page-sub">Click a day to schedule a message or a new server icon and banner. Holidays are marked for every year. All times are Eastern.</p>
 </header>
 
 <section class="card cal-card">
@@ -24,25 +77,29 @@
 </section>
 
 <section class="card">
-  <h2>All scheduled messages</h2>
+  <h2>Everything scheduled</h2>
   {% if docs %}
   <table>
-    <thead><tr><th>Name</th><th>Channel</th><th>Next send</th><th>Repeat</th><th>Status</th><th></th></tr></thead>
+    <thead><tr><th>Name</th><th>Where</th><th>Next</th><th>Repeat</th><th>Status</th><th></th></tr></thead>
     <tbody>
     {% for d in docs %}
-      <tr class="{{ 'row-muted' if not d.enabled }}">
+      <tr class="{{ 'row-muted' if not d.enabled and not d.revert_when }}">
         <td>{{ d.name }}</td>
         <td>{{ d.channel }}</td>
-        <td class="mono">{{ d.when if d.enabled else (("sent " + d.last) if d.last else "") }}</td>
+        <td class="mono">{{ d.when if d.enabled else (("done " + d.last) if d.last else "") }}</td>
         <td>{{ d.repeat_label }}</td>
-        <td>{{ "on" if d.enabled else ("sent" if d.repeat == "none" and d.last else "paused") }}</td>
+        <td>
+          {{ "on" if d.enabled else ("done" if d.repeat == "none" and d.last else "paused") }}
+          {% if d.revert_when %}<span class="status-sub">switches back {{ d.revert_when }}</span>{% endif %}
+          {% if d.last_result %}<span class="status-sub{{ ' status-bad' if d.last_result.startswith('Failed') }}">{{ d.last_result }}</span>{% endif %}
+        </td>
         <td class="row-actions">
           <button type="button" class="btn btn-ghost btn-small" data-edit="{{ d.id }}">Edit</button>
           <form method="post" action="/schedule/toggle">
             <input type="hidden" name="doc_id" value="{{ d.id }}">
             <button class="btn btn-ghost btn-small">{{ "Pause" if d.enabled else "Enable" }}</button>
           </form>
-          <form method="post" action="/schedule/delete">
+          <form method="post" action="/schedule/delete" data-confirm-delete="{{ d.id }}">
             <input type="hidden" name="doc_id" value="{{ d.id }}">
             <button class="btn btn-danger btn-small">Delete</button>
           </form>
@@ -57,48 +114,61 @@
 </section>
 
 <dialog id="compose" class="modal">
-  <form method="post" action="/schedule/create" class="form">
+  <form method="post" action="/schedule/create" class="form" enctype="multipart/form-data" id="compose-form">
     <div class="modal-head">
-      <h2 id="compose-title">Schedule a message</h2>
+      <h2 id="compose-title">Schedule</h2>
       <span id="compose-holiday" class="holiday-flag"></span>
     </div>
+
+    <fieldset class="seg" id="s-kind">
+      <legend class="sr-only">What should Herupa do?</legend>
+      <label><input type="radio" name="kind" value="message" checked> 💬 Send a message</label>
+      <label><input type="radio" name="kind" value="look"> 🎨 Change server look</label>
+    </fieldset>
+
     <label for="s-name">Name</label>
     <input id="s-name" name="name" placeholder="Merry Christmas" required>
 
     <div class="form-row">
       <div>
-        <label for="s-channel">Channel</label>
-        <select id="s-channel" name="channel_id" required>
-          {% for c in channels %}<option value="{{ c.id }}">{{ c.label }}</option>{% endfor %}
-        </select>
-      </div>
-      <div>
-        <label for="s-wall">Send at</label>
+        <label for="s-wall">When</label>
         <input id="s-wall" name="wall" type="datetime-local" required>
       </div>
+      <div>
+        <label for="s-repeat">Repeat</label>
+        <select id="s-repeat" name="repeat">
+          <option value="none">Does not repeat</option>
+          <option value="daily">Daily</option>
+          <option value="weekly">Weekly</option>
+          <option value="monthly">Monthly</option>
+          <option value="yearly">Yearly</option>
+        </select>
+      </div>
     </div>
 
-    <label for="s-repeat">Repeat</label>
-    <select id="s-repeat" name="repeat">
-      <option value="none">Does not repeat</option>
-      <option value="daily">Daily</option>
-      <option value="weekly">Weekly</option>
-      <option value="monthly">Monthly</option>
-      <option value="yearly">Yearly</option>
-    </select>
+    <fieldset class="plain" data-kind="message">
+      <label for="s-channel">Channel</label>
+      <select id="s-channel" name="channel_id" required>
+        {% for c in channels %}<option value="{{ c.id }}">{{ c.label }}</option>{% endfor %}
+      </select>
 
-    <label for="s-content">Message</label>
-    <textarea id="s-content" name="content" rows="4" data-mentions placeholder="What should Herupa say? Type @ to mention"></textarea>
+      <label for="s-content">Message</label>
+      <textarea id="s-content" name="content" rows="4" data-mentions placeholder="What should Herupa say? Type @ to mention"></textarea>
 
-    <label class="check"><input type="checkbox" name="use_embed" value="1" data-toggles="s-embed"> Add an embed</label>
-    <div id="s-embed" class="embed-fields" hidden>
-      <label for="s-etitle">Embed title</label>
-      <input id="s-etitle" name="embed_title">
-      <label for="s-edesc">Embed text</label>
-      <textarea id="s-edesc" name="embed_description" rows="3"></textarea>
-      <label for="s-ecolor">Color</label>
-      <input id="s-ecolor" name="embed_color" type="color" value="#FFB7C5">
-    </div>
+      <label class="check"><input type="checkbox" name="use_embed" value="1" data-toggles="s-embed"> Add an embed</label>
+      <div id="s-embed" class="embed-fields" hidden>
+        <label for="s-etitle">Embed title</label>
+        <input id="s-etitle" name="embed_title">
+        <label for="s-edesc">Embed text</label>
+        <textarea id="s-edesc" name="embed_description" rows="3"></textarea>
+        <label for="s-ecolor">Color</label>
+        <input id="s-ecolor" name="embed_color" type="color" value="#FFB7C5">
+      </div>
+    </fieldset>
+
+    <fieldset class="plain" data-kind="look" disabled hidden>
+      {{ look_fields("s", perks) }}
+    </fieldset>
 
     <div class="modal-actions">
       <button type="button" class="btn btn-ghost" data-closes="compose">Cancel</button>
@@ -113,13 +183,15 @@
   </div>
   <p id="manage-meta" class="hint"></p>
   <p id="manage-content" class="manage-content"></p>
+  <div id="manage-look" class="look-thumbs" hidden></div>
+  <p id="manage-result" class="hint" hidden></p>
   <div class="modal-actions">
     <button type="button" class="btn btn-ghost" data-closes="manage">Close</button>
     <form method="post" action="/schedule/toggle">
       <input type="hidden" name="doc_id" id="manage-toggle-id">
       <button class="btn btn-ghost" id="manage-toggle-btn">Pause</button>
     </form>
-    <form method="post" action="/schedule/delete">
+    <form method="post" action="/schedule/delete" id="manage-delete-form">
       <input type="hidden" name="doc_id" id="manage-delete-id">
       <button class="btn btn-danger">Delete</button>
     </form>
@@ -128,13 +200,30 @@
 </dialog>
 
 <dialog id="edit" class="modal">
-  <form method="post" action="/schedule/edit" class="form">
-    <div class="modal-head"><h2>Edit scheduled message</h2></div>
+  <form method="post" action="/schedule/edit" class="form" enctype="multipart/form-data" id="edit-form">
+    <div class="modal-head"><h2 id="edit-title">Edit scheduled message</h2></div>
     <input type="hidden" name="doc_id" id="e-id">
     <label for="e-name">Name</label>
     <input id="e-name" name="name" required>
 
     <div class="form-row">
+      <div>
+        <label for="e-wall">When</label>
+        <input id="e-wall" name="wall" type="datetime-local" required>
+      </div>
+      <div>
+        <label for="e-repeat">Repeat</label>
+        <select id="e-repeat" name="repeat">
+          <option value="none">Does not repeat</option>
+          <option value="daily">Daily</option>
+          <option value="weekly">Weekly</option>
+          <option value="monthly">Monthly</option>
+          <option value="yearly">Yearly</option>
+        </select>
+      </div>
+    </div>
+
+    <fieldset class="plain" data-kind="message">
       <div id="e-channel-wrap">
         <label for="e-channel">Channel</label>
         <select id="e-channel" name="channel_id">
@@ -145,35 +234,26 @@
         <label>Recipient</label>
         <p class="hint" id="e-dm-label"></p>
       </div>
-      <div>
-        <label for="e-wall">Send at</label>
-        <input id="e-wall" name="wall" type="datetime-local" required>
+
+      <label for="e-content">Message</label>
+      <textarea id="e-content" name="content" rows="4" data-mentions></textarea>
+
+      <div id="e-embed-toggle-wrap">
+        <label class="check"><input type="checkbox" id="e-use-embed" name="use_embed" value="1" data-toggles="e-embed"> Add an embed</label>
+        <div id="e-embed" class="embed-fields" hidden>
+          <label for="e-etitle">Embed title</label>
+          <input id="e-etitle" name="embed_title">
+          <label for="e-edesc">Embed text</label>
+          <textarea id="e-edesc" name="embed_description" rows="3"></textarea>
+          <label for="e-ecolor">Color</label>
+          <input id="e-ecolor" name="embed_color" type="color" value="#FFB7C5">
+        </div>
       </div>
-    </div>
+    </fieldset>
 
-    <label for="e-repeat">Repeat</label>
-    <select id="e-repeat" name="repeat">
-      <option value="none">Does not repeat</option>
-      <option value="daily">Daily</option>
-      <option value="weekly">Weekly</option>
-      <option value="monthly">Monthly</option>
-      <option value="yearly">Yearly</option>
-    </select>
-
-    <label for="e-content">Message</label>
-    <textarea id="e-content" name="content" rows="4" data-mentions></textarea>
-
-    <div id="e-embed-toggle-wrap">
-      <label class="check"><input type="checkbox" id="e-use-embed" name="use_embed" value="1" data-toggles="e-embed"> Add an embed</label>
-      <div id="e-embed" class="embed-fields" hidden>
-        <label for="e-etitle">Embed title</label>
-        <input id="e-etitle" name="embed_title">
-        <label for="e-edesc">Embed text</label>
-        <textarea id="e-edesc" name="embed_description" rows="3"></textarea>
-        <label for="e-ecolor">Color</label>
-        <input id="e-ecolor" name="embed_color" type="color" value="#FFB7C5">
-      </div>
-    </div>
+    <fieldset class="plain" data-kind="look" disabled hidden>
+      {{ look_fields("e", perks) }}
+    </fieldset>
 
     <div class="modal-actions">
       <button type="button" class="btn btn-ghost" data-closes="edit">Cancel</button>
